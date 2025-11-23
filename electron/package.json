@@ -1,0 +1,21 @@
+{
+  "name": "electron-discord",
+  "version": "1.0.0",
+  "description": "Electron Discord Application",
+  "main": "main.js",
+  "scripts": {
+    "start": "electron .",
+    "dev": "electron .",
+    "build": "cd frontend && npm run build"
+  },
+  "keywords": [
+    "electron",
+    "discord"
+  ],
+  "author": "",
+  "license": "MIT",
+  "devDependencies": {
+    "electron": "^39.2.2"
+  }
+}
+
