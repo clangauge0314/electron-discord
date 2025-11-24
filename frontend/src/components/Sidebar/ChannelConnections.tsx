@@ -81,13 +81,8 @@ const ChannelConnections = () => {
                 className="w-2 h-2 rounded-full mr-2 shrink-0"
                 style={{ backgroundColor: statusColor }}
               />
-              <span className="truncate flex items-center gap-1">
-                <span>{isCurrentUser ? `${displayName} (나)` : displayName}</span>
-                <span className="text-xs opacity-70">
-                  {realtimeStatus === 'online' ? '🟢' : 
-                   realtimeStatus === 'idle' ? '🟡' : 
-                   realtimeStatus === 'dnd' ? '🔴' : '⚫'}
-                </span>
+              <span className="truncate">
+                {isCurrentUser ? `${displayName} (나)` : displayName}
               </span>
             </motion.div>
           );

@@ -2,6 +2,7 @@ const { app, BrowserWindow, ipcMain, dialog, desktopCapturer } = require("electr
 const path = require("path");
 
 let mainWindow;
+let isScreenSharing = false;
 
 function createWindow() {
   console.log("Creating main window...");
@@ -15,10 +16,14 @@ function createWindow() {
       nodeIntegration: false,
       contextIsolation: true,
       preload: path.join(__dirname, "preload.js"),
+      backgroundThrottling: false,
     },
   });
 
   mainWindow.loadURL("http://localhost:5173");
+
+  mainWindow.webContents.setBackgroundThrottling(false);
+  mainWindow.webContents.setFrameRate(60);
 
   mainWindow.webContents.on('did-finish-load', () => {
     console.log('Window loaded');
@@ -50,7 +55,6 @@ ipcMain.on("window-close", () => {
   if (mainWindow) mainWindow.close();
 });
 
-// 화면 공유 소스 목록 요청 처리
 ipcMain.handle("GET_SCREEN_SOURCES", async () => {
   try {
     const sources = await desktopCapturer.getSources({ 
@@ -61,6 +65,23 @@ ipcMain.handle("GET_SCREEN_SOURCES", async () => {
   } catch (error) {
     console.error("Failed to get screen sources:", error);
     throw error;
+  }
+});
+
+ipcMain.handle("START_SCREEN_SHARE", () => {
+  isScreenSharing = true;
+  if (mainWindow) {
+    mainWindow.webContents.setBackgroundThrottling(false);
+    mainWindow.webContents.setFrameRate(60);
+    console.log('[Electron] Screen sharing started - background throttling disabled');
+  }
+});
+
+ipcMain.handle("STOP_SCREEN_SHARE", () => {
+  isScreenSharing = false;
+  if (mainWindow) {
+    mainWindow.webContents.setBackgroundThrottling(true);
+    console.log('[Electron] Screen sharing stopped - background throttling enabled');
   }
 });
 

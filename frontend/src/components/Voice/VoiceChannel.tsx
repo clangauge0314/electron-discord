@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { motion } from 'framer-motion';
-import { Mic, MicOff, Headphones, HeadphoneOff, Users, PhoneOff, Monitor, MonitorOff, RefreshCw, Maximize } from 'lucide-react';
+import { Mic, MicOff, Headphones, HeadphoneOff, Users, PhoneOff, Monitor, MonitorOff, Maximize, Settings } from 'lucide-react';
 import { useThemeStore } from '../../store/themeStore';
 import { useChannelStore } from '../../store/channelStore';
 import { useMediasoupStore } from '../../store/mediasoupStore';
@@ -12,7 +12,6 @@ const VoiceChannel = () => {
   const { selectedVoiceChannelId, channels, voiceChannelConnections, disconnectFromVoiceChannel, setSelectedVoiceChannel } = useChannelStore();
   const { user } = useAuth();
 
-  // Mediasoup Store 사용
   const {
     joinChannel,
     leaveChannel,
@@ -21,6 +20,8 @@ const VoiceChannel = () => {
     startScreenShare,
     stopScreenShare,
     fetchScreenSources,
+    fetchMicrophones,
+    changeMicrophone,
     remoteAudioStreams,
     remoteScreenStreams,
     localScreenStream,
@@ -28,13 +29,15 @@ const VoiceChannel = () => {
     isDeafened,
     isConnected,
     isScreenSharing,
-    peers, // Map<userId, { userId, audio, screen }>
-    speakingUsers, // Set<userId>
+    currentMicDeviceId,
+    availableMicrophones,
+    speakingUsers,
   } = useMediasoupStore();
 
   const [screenSources, setScreenSources] = useState<any[]>([]);
   const [isViewingScreen, setIsViewingScreen] = useState(false);
   const [viewingUserId, setViewingUserId] = useState<string | null>(null);
+  const [showMicSelector, setShowMicSelector] = useState(false);
 
   const localVideoRef = useRef<HTMLVideoElement>(null);
   const remoteVideoRef = useRef<HTMLVideoElement>(null);
@@ -66,6 +69,16 @@ const VoiceChannel = () => {
     setScreenSources([]);
   };
 
+  const handleOpenMicSelector = async () => {
+    await fetchMicrophones();
+    setShowMicSelector(true);
+  };
+
+  const handleSelectMicrophone = async (deviceId: string) => {
+    await changeMicrophone(deviceId);
+    setShowMicSelector(false);
+  };
+
   const handleLeaveChannel = async () => {
     if (!selectedVoiceChannelId) return;
     
@@ -73,12 +86,6 @@ const VoiceChannel = () => {
     await disconnectFromVoiceChannel(selectedVoiceChannelId);
     toast.success('채널에서 나갔습니다.');
     setSelectedVoiceChannel(null);
-  };
-
-  const handleReconnect = () => {
-    if (selectedVoiceChannelId && user) {
-        joinChannel(selectedVoiceChannelId, user.id);
-    }
   };
   
   const handleFullScreen = () => {
@@ -123,7 +130,18 @@ const VoiceChannel = () => {
         if (stream) {
             remoteVideoRef.current.srcObject = stream;
             remoteVideoRef.current.play().catch(() => {});
+        } else {
+            setIsViewingScreen(false);
+            setViewingUserId(null);
         }
+    }
+  }, [isViewingScreen, viewingUserId, remoteScreenStreams]);
+
+  // 상대방이 화면 공유를 중지하면 자동으로 화면 보기 닫기
+  useEffect(() => {
+    if (isViewingScreen && viewingUserId && !remoteScreenStreams.has(viewingUserId)) {
+        setIsViewingScreen(false);
+        setViewingUserId(null);
     }
   }, [isViewingScreen, viewingUserId, remoteScreenStreams]);
 
@@ -176,6 +194,47 @@ const VoiceChannel = () => {
                   <span className={`text-sm font-medium truncate w-full text-center ${textColor}`}>{source.name}</span>
                 </button>
               ))}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* 마이크 선택 모달 */}
+      {showMicSelector && (
+        <div className="absolute inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-sm p-8">
+          <div className={`w-full max-w-md flex flex-col rounded-lg shadow-2xl overflow-hidden ${isDark ? 'bg-[#313338]' : 'bg-white'}`}>
+            <div className={`p-6 border-b ${borderColor} flex justify-between items-center`}>
+              <h3 className={`text-xl font-bold ${textColor}`}>마이크 선택</h3>
+              <button onClick={() => setShowMicSelector(false)} className={`${secondaryTextColor} hover:text-white`}>✕</button>
+            </div>
+            <div className="flex-1 overflow-y-auto p-6 space-y-2">
+              {availableMicrophones.length === 0 ? (
+                <p className={`text-center ${secondaryTextColor}`}>사용 가능한 마이크가 없습니다</p>
+              ) : (
+                availableMicrophones.map((device) => (
+                  <button
+                    key={device.deviceId}
+                    onClick={() => handleSelectMicrophone(device.deviceId)}
+                    className={`w-full p-4 rounded-lg text-left transition-colors ${
+                      currentMicDeviceId === device.deviceId
+                        ? isDark ? 'bg-[#5865F2] text-white' : 'bg-[#5865F2] text-white'
+                        : isDark ? 'bg-[#2B2D31] hover:bg-[#404249]' : 'bg-[#F7F8FA] hover:bg-[#E3E5E8]'
+                    }`}
+                  >
+                    <div className="flex items-center gap-3">
+                      <Mic size={20} />
+                      <div className="flex-1">
+                        <p className={`font-medium ${currentMicDeviceId === device.deviceId ? 'text-white' : textColor}`}>
+                          {device.label || `마이크 ${device.deviceId.substring(0, 8)}`}
+                        </p>
+                        {currentMicDeviceId === device.deviceId && (
+                          <p className="text-xs text-white/70">현재 사용 중</p>
+                        )}
+                      </div>
+                    </div>
+                  </button>
+                ))
+              )}
             </div>
           </div>
         </div>
@@ -292,16 +351,19 @@ const VoiceChannel = () => {
              </div>
           </div>
           <div className="flex items-center gap-2">
-            <button onClick={handleScreenShareToggle} className={`p-2 rounded ${isScreenSharing ? 'bg-green-500 text-white' : 'hover:bg-gray-200 dark:hover:bg-gray-700'}`}>
+            <button onClick={handleOpenMicSelector} className={`p-2 rounded ${isDark ? 'hover:bg-[#404249]' : 'hover:bg-gray-200'}`} title="마이크 설정">
+                <Settings size={20} />
+            </button>
+            <button onClick={handleScreenShareToggle} className={`p-2 rounded ${isScreenSharing ? 'bg-green-500 text-white' : isDark ? 'hover:bg-[#404249]' : 'hover:bg-gray-200'}`} title="화면 공유">
                 {isScreenSharing ? <MonitorOff size={20} /> : <Monitor size={20} />}
             </button>
-            <button onClick={toggleMic} className={`p-2 rounded ${isMicMuted ? 'bg-red-500 text-white' : 'hover:bg-gray-200 dark:hover:bg-gray-700'}`}>
+            <button onClick={toggleMic} className={`p-2 rounded ${isMicMuted ? 'bg-red-500 text-white' : isDark ? 'hover:bg-[#404249]' : 'hover:bg-gray-200'}`} title="마이크">
                 {isMicMuted ? <MicOff size={20} /> : <Mic size={20} />}
             </button>
-            <button onClick={toggleDeaf} className={`p-2 rounded ${isDeafened ? 'bg-red-500 text-white' : 'hover:bg-gray-200 dark:hover:bg-gray-700'}`}>
+            <button onClick={toggleDeaf} className={`p-2 rounded ${isDeafened ? 'bg-red-500 text-white' : isDark ? 'hover:bg-[#404249]' : 'hover:bg-gray-200'}`} title="스피커">
                 {isDeafened ? <HeadphoneOff size={20} /> : <Headphones size={20} />}
             </button>
-            <button onClick={handleLeaveChannel} className="p-2 rounded hover:bg-red-100 text-red-500">
+            <button onClick={handleLeaveChannel} className="p-2 rounded hover:bg-red-100 text-red-500" title="채널 나가기">
                 <PhoneOff size={20} />
             </button>
           </div>

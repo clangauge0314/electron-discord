@@ -5,7 +5,6 @@ module.exports = {
   listenPort: 3001,
   
   mediasoup: {
-    // Worker settings
     numWorkers: Object.keys(os.cpus()).length,
     worker: {
       rtcMinPort: 10000,
@@ -18,15 +17,8 @@ module.exports = {
         'rtp',
         'srtp',
         'rtcp',
-        // 'rtx',
-        // 'bwe',
-        // 'score',
-        // 'simulcast',
-        // 'svc',
-        // 'sctp',
       ],
     },
-    // Router settings
     router: {
       mediaCodecs: [
         {
@@ -57,18 +49,16 @@ module.exports = {
         }
       ]
     },
-    // WebRtcTransport settings
     webRtcTransport: {
       listenIps: [
         {
           ip: '0.0.0.0',
-          announcedIp: process.env.MEDIASOUP_ANNOUNCED_IP || '127.0.0.1' // .env에서 설정하거나 로컬 IP
+          announcedIp: process.env.MEDIASOUP_ANNOUNCED_IP || '127.0.0.1'
         }
       ],
       initialAvailableOutgoingBitrate: 1000000,
       minimumAvailableOutgoingBitrate: 600000,
       maxSctpMessageSize: 262144,
-      // maxIncomingBitrate: 1500000
     }
   }
 };

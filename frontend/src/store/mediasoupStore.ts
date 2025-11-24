@@ -18,11 +18,12 @@ interface MediaState {
   sendTransport: mediasoupClient.types.Transport | null;
   recvTransport: mediasoupClient.types.Transport | null;
   
-  producers: Map<string, mediasoupClient.types.Producer>; // kind -> Producer (audio, screen)
-  consumers: Map<string, mediasoupClient.types.Consumer>; // producerId -> Consumer
+  producers: Map<string, mediasoupClient.types.Producer>;
+  consumers: Map<string, mediasoupClient.types.Consumer>;
+  producerIdToUserId: Map<string, { userId: string; kind: string }>;
   
-  remoteAudioStreams: Map<string, MediaStream>; // userId -> Stream
-  remoteScreenStreams: Map<string, MediaStream>; // userId -> Stream
+  remoteAudioStreams: Map<string, MediaStream>;
+  remoteScreenStreams: Map<string, MediaStream>;
   
   localAudioStream: MediaStream | null;
   localScreenStream: MediaStream | null;
@@ -33,8 +34,9 @@ interface MediaState {
   isScreenSharing: boolean;
   
   currentChannelId: string | null;
+  currentMicDeviceId: string | null;
+  availableMicrophones: MediaDeviceInfo[];
   
-  // UI 표시용
   peers: Map<string, PeerInfo>;
   speakingUsers: Set<string>;
 }
@@ -47,10 +49,14 @@ interface MediaActions {
   startScreenShare: (sourceId?: string) => Promise<void>;
   stopScreenShare: () => void;
   fetchScreenSources: () => Promise<any[]>;
+  fetchMicrophones: () => Promise<void>;
+  changeMicrophone: (deviceId: string) => Promise<void>;
 }
 
 interface TransportConnectParams { dtlsParameters: mediasoupClient.types.DtlsParameters }
 interface ProduceParams { kind: mediasoupClient.types.MediaKind; rtpParameters: mediasoupClient.types.RtpParameters; appData: any }
+
+let visibilityChangeHandler: (() => void) | null = null;
 
 export const useMediasoupStore = create<MediaState & MediaActions>((set, get) => ({
   socket: null,
@@ -59,6 +65,7 @@ export const useMediasoupStore = create<MediaState & MediaActions>((set, get) =>
   recvTransport: null,
   producers: new Map(),
   consumers: new Map(),
+  producerIdToUserId: new Map(),
   remoteAudioStreams: new Map(),
   remoteScreenStreams: new Map(),
   localAudioStream: null,
@@ -68,6 +75,8 @@ export const useMediasoupStore = create<MediaState & MediaActions>((set, get) =>
   isDeafened: false,
   isScreenSharing: false,
   currentChannelId: null,
+  currentMicDeviceId: null,
+  availableMicrophones: [],
   peers: new Map(),
   speakingUsers: new Set(),
 
@@ -85,10 +94,6 @@ export const useMediasoupStore = create<MediaState & MediaActions>((set, get) =>
         console.log('[Mediasoup] Socket connected');
       });
 
-      socket.on('disconnect', () => {
-        console.log('[Mediasoup] Socket disconnected');
-        set({ isConnected: false });
-      });
 
       set({ socket, currentChannelId: channelId });
 
@@ -112,9 +117,18 @@ export const useMediasoupStore = create<MediaState & MediaActions>((set, get) =>
       set({ sendTransport, recvTransport });
 
       // 4. Produce Audio
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const { currentMicDeviceId } = get();
+      const audioConstraints: MediaStreamConstraints = {
+        audio: currentMicDeviceId ? { deviceId: { exact: currentMicDeviceId } } : true
+      };
+      const stream = await navigator.mediaDevices.getUserMedia(audioConstraints);
       const audioTrack = stream.getAudioTracks()[0];
       audioTrack.enabled = !get().isMicMuted;
+      
+      if (!currentMicDeviceId && audioTrack.getSettings().deviceId) {
+        set({ currentMicDeviceId: audioTrack.getSettings().deviceId });
+      }
+      
       set({ localAudioStream: stream });
 
       const audioProducer = await sendTransport.produce({ track: audioTrack, appData: { kind: 'audio' } });
@@ -133,15 +147,48 @@ export const useMediasoupStore = create<MediaState & MediaActions>((set, get) =>
       });
 
       socket.on('producerClosed', ({ producerId }: { producerId: string }) => {
-        const consumers = get().consumers;
+        const { consumers, producerIdToUserId, remoteAudioStreams, remoteScreenStreams } = get();
         const consumer = consumers.get(producerId);
+        const producerInfo = producerIdToUserId.get(producerId);
+        
         if (consumer) {
             consumer.close();
-            consumers.delete(producerId);
-            set({ consumers: new Map(consumers) });
+            const newConsumers = new Map(consumers);
+            newConsumers.delete(producerId);
+            set({ consumers: newConsumers });
+        }
+        
+        if (producerInfo) {
+            const { userId, kind } = producerInfo;
+            const newProducerIdToUserId = new Map(producerIdToUserId);
+            newProducerIdToUserId.delete(producerId);
+            set({ producerIdToUserId: newProducerIdToUserId });
             
-            // Clean up remote streams if necessary
-            // (Logic to remove stream from map can be added here if needed)
+            if (kind === 'audio') {
+                const newRemoteAudio = new Map(remoteAudioStreams);
+                newRemoteAudio.delete(userId);
+                set({ remoteAudioStreams: newRemoteAudio });
+                
+                const peers = new Map(get().peers);
+                const peer = peers.get(userId);
+                if (peer) {
+                    peer.audio = false;
+                    peers.set(userId, peer);
+                    set({ peers });
+                }
+            } else if (kind === 'video' || kind === 'screen') {
+                const newRemoteScreen = new Map(remoteScreenStreams);
+                newRemoteScreen.delete(userId);
+                set({ remoteScreenStreams: newRemoteScreen });
+                
+                const peers = new Map(get().peers);
+                const peer = peers.get(userId);
+                if (peer) {
+                    peer.screen = false;
+                    peers.set(userId, peer);
+                    set({ peers });
+                }
+            }
         }
       });
 
@@ -151,12 +198,42 @@ export const useMediasoupStore = create<MediaState & MediaActions>((set, get) =>
           if (userId) {
               speakingUsers.add(userId);
           } else {
-              // silence event (userId is null) or specific user silence logic if expanded
               speakingUsers.clear(); 
           }
           set({ speakingUsers });
       });
 
+      // 8. Handle Page Visibility for Web Browser (백그라운드에서도 화면 공유 유지)
+      if (visibilityChangeHandler) {
+        document.removeEventListener('visibilitychange', visibilityChangeHandler);
+      }
+      
+      visibilityChangeHandler = () => {
+        if (document.hidden) {
+          const { isScreenSharing, localScreenStream } = get();
+          if (isScreenSharing && localScreenStream) {
+            const videoTrack = localScreenStream.getVideoTracks()[0];
+            if (videoTrack && videoTrack.readyState === 'live') {
+              try {
+                videoTrack.requestFrame();
+              } catch (e) {
+                console.log('[Mediasoup] requestFrame not supported');
+              }
+            }
+          }
+        }
+      };
+      
+      document.addEventListener('visibilitychange', visibilityChangeHandler);
+      
+      socket.on('disconnect', () => {
+        if (visibilityChangeHandler) {
+          document.removeEventListener('visibilitychange', visibilityChangeHandler);
+          visibilityChangeHandler = null;
+        }
+        console.log('[Mediasoup] Socket disconnected');
+        set({ isConnected: false });
+      });
 
     } catch (error) {
       console.error('[Mediasoup] Join failed:', error);
@@ -176,6 +253,11 @@ export const useMediasoupStore = create<MediaState & MediaActions>((set, get) =>
     
     if (socket) socket.disconnect();
 
+    if (visibilityChangeHandler) {
+      document.removeEventListener('visibilitychange', visibilityChangeHandler);
+      visibilityChangeHandler = null;
+    }
+
     set({
       socket: null,
       device: null,
@@ -183,6 +265,7 @@ export const useMediasoupStore = create<MediaState & MediaActions>((set, get) =>
       recvTransport: null,
       producers: new Map(),
       consumers: new Map(),
+      producerIdToUserId: new Map(),
       remoteAudioStreams: new Map(),
       remoteScreenStreams: new Map(),
       localAudioStream: null,
@@ -234,8 +317,13 @@ export const useMediasoupStore = create<MediaState & MediaActions>((set, get) =>
       const { device, sendTransport, isScreenSharing } = get();
       if (isScreenSharing || !device || !sendTransport) return;
 
-      let stream: MediaStream;
       const electronAPI = (window as any).electronAPI;
+      
+      if (electronAPI) {
+        await electronAPI.startScreenShare();
+      }
+
+      let stream: MediaStream;
 
       if (electronAPI && sourceId) {
           stream = await (navigator.mediaDevices as any).getUserMedia({
@@ -248,7 +336,14 @@ export const useMediasoupStore = create<MediaState & MediaActions>((set, get) =>
               }
           });
       } else {
-          stream = await navigator.mediaDevices.getDisplayMedia({ video: true });
+          stream = await navigator.mediaDevices.getDisplayMedia({ 
+            video: {
+              displaySurface: 'monitor',
+              width: { ideal: 1920 },
+              height: { ideal: 1080 },
+              frameRate: { ideal: 30 }
+            } as any
+          });
       }
 
       const videoTrack = stream.getVideoTracks()[0];
@@ -265,18 +360,29 @@ export const useMediasoupStore = create<MediaState & MediaActions>((set, get) =>
     } catch (error) {
       console.error('[Mediasoup] Screen share failed:', error);
       toast.error('화면 공유 실패');
+      
+      const electronAPI = (window as any).electronAPI;
+      if (electronAPI) {
+        await electronAPI.stopScreenShare();
+      }
     }
   },
 
   stopScreenShare: () => {
-    const { producers, localScreenStream } = get();
+    const { producers, localScreenStream, socket } = get();
     const screenProducer = producers.get('screen');
     
     if (screenProducer) {
+        const producerId = screenProducer.id;
         screenProducer.close();
         const newProducers = new Map(producers);
         newProducers.delete('screen');
         set({ producers: newProducers });
+        
+        // 서버에 Producer 종료 알림
+        if (socket) {
+            socket.emit('closeProducer', { producerId }, () => {});
+        }
     }
 
     if (localScreenStream) {
@@ -284,7 +390,61 @@ export const useMediasoupStore = create<MediaState & MediaActions>((set, get) =>
         set({ localScreenStream: null });
     }
 
+    const electronAPI = (window as any).electronAPI;
+    if (electronAPI) {
+      electronAPI.stopScreenShare();
+    }
+
     set({ isScreenSharing: false });
+  },
+
+  fetchMicrophones: async () => {
+    try {
+      await navigator.mediaDevices.getUserMedia({ audio: true });
+      const devices = await navigator.mediaDevices.enumerateDevices();
+      const microphones = devices.filter(device => device.kind === 'audioinput');
+      set({ availableMicrophones: microphones });
+    } catch (error) {
+      console.error('[Mediasoup] Failed to fetch microphones:', error);
+      toast.error('마이크 목록을 가져올 수 없습니다');
+    }
+  },
+
+  changeMicrophone: async (deviceId: string) => {
+    try {
+      const { sendTransport, producers, isMicMuted, localAudioStream } = get();
+      
+      if (!sendTransport) {
+        set({ currentMicDeviceId: deviceId });
+        return;
+      }
+
+      if (localAudioStream) {
+        localAudioStream.getTracks().forEach(t => t.stop());
+      }
+
+      const stream = await navigator.mediaDevices.getUserMedia({
+        audio: { deviceId: { exact: deviceId } }
+      });
+      
+      const audioTrack = stream.getAudioTracks()[0];
+      audioTrack.enabled = !isMicMuted;
+
+      const oldProducer = producers.get('audio');
+      if (oldProducer) {
+        await oldProducer.replaceTrack({ track: audioTrack });
+      }
+
+      set({ 
+        localAudioStream: stream,
+        currentMicDeviceId: deviceId
+      });
+
+      toast.success('마이크가 변경되었습니다');
+    } catch (error) {
+      console.error('[Mediasoup] Failed to change microphone:', error);
+      toast.error('마이크 변경 실패');
+    }
   }
 }));
 
@@ -355,9 +515,13 @@ async function consumeProducer(socket: Socket, device: mediasoupClient.types.Dev
   consumers.set(producerId, consumer);
   set({ consumers });
 
+  const producerIdToUserId = new Map(get().producerIdToUserId);
+  producerIdToUserId.set(producerId, { userId, kind });
+  set({ producerIdToUserId });
+
   // Resume consumer
   socket.emit('resume', { consumerId: consumer.id }, () => {
-      consumer.resume(); // Optimistically resume
+      consumer.resume();
   });
   
   // Update peers map for UI
